@@ -122,6 +122,22 @@
     return groups;
   }
 
+  function choosePurchaseSeller(groups, visited) {
+    const eligible = groups.filter((group) => !visited.has(group.account));
+    const bulk = eligible.filter((group) => group.count > 2);
+    const largest = Math.max(0, ...bulk.map((group) => group.count));
+    const candidates = largest
+      ? bulk.filter((group) => group.count === largest)
+      : eligible.filter((group) => group.count === 1);
+    const items = candidates.flatMap((group) => group.items);
+    const currency = currencyLabel(items[0]?.currency);
+    const comparable = currency && items.every((item) =>
+      currencyLabel(item.currency) === currency && Number.isFinite(item.priceAmount));
+    const total = (group) => group.items.reduce((sum, item) => sum + item.priceAmount, 0);
+    return candidates.sort((a, b) =>
+      (comparable ? total(a) - total(b) : 0) || a.firstOrder - b.firstOrder)[0];
+  }
+
   function orderRowIds(rows, groups, minCount, groupOnTop) {
     const accountOf = new Map();
     const orderOf = new Map();
@@ -160,14 +176,18 @@
       return null;
     }
     const parts = url.pathname.split("/").filter(Boolean);
-    if ((parts[0] !== "trade" && parts[0] !== "trade2") || parts[1] !== "search" || !parts[2] || !parts[3]) {
+    if ((parts[0] !== "trade" && parts[0] !== "trade2") || parts[1] !== "search") return null;
+    const leagueIndex = parts[0] === "trade2" && parts[2] === "poe2" ? 3 : 2;
+    if (parts.length !== leagueIndex + 2) return null;
+    try {
+      return {
+        url: url.origin + url.pathname,
+        league: decodeURIComponent(parts[leagueIndex]),
+        token: decodeURIComponent(parts[leagueIndex + 1])
+      };
+    } catch {
       return null;
     }
-    return {
-      url: url.origin + url.pathname,
-      league: decodeURIComponent(parts[2]),
-      token: decodeURIComponent(parts[3])
-    };
   }
 
   function searchLabel(data) {
@@ -185,6 +205,7 @@
     formatPrice,
     priceSummary,
     buildSellerGroups,
+    choosePurchaseSeller,
     orderRowIds,
     parseTradeSearchUrl,
     searchLabel

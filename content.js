@@ -58,6 +58,12 @@
   let hideBtn;
   let loadBtn;
   let copyBtn;
+  let purchaseBtn;
+  let refreshBtn;
+  let purchaseInfo;
+  let purchase = null;
+  let startingPurchase = false;
+  let loading = null;
   let resultsPane;
   let historyPane;
   let resultsTab;
@@ -158,7 +164,11 @@
     state.queryId = data.id || state.queryId;
     state.total = typeof data.total === "number" ? data.total : ids.length;
     state.activeIds = new Set(ids);
-    if (!sameQuery) state.focusAccount = null;
+    if (!sameQuery) {
+      state.focusAccount = null;
+      if (purchase?.queryId && purchase.queryId !== state.queryId) stopPurchase();
+    }
+    if (purchase) purchase.queryId = state.queryId;
     for (const id of [...state.listings.keys()]) {
       if (!state.activeIds.has(id)) state.listings.delete(id);
     }
@@ -184,7 +194,10 @@
     if (!state.cfg.enabled) return;
     if (event.data.kind === "search") onSearch(event.data.data);
     if (event.data.kind === "fetch") onFetch(event.data.data);
-    if (event.data.kind === "url" && event.data.href) rememberSearch(event.data.href);
+    if (event.data.kind === "url" && event.data.href) {
+      if (purchase && purchase.url !== location.href) stopPurchase();
+      rememberSearch(event.data.href);
+    }
   });
 
   function resultRows() {
@@ -212,8 +225,13 @@
     });
   }
 
-  function groups() {
-    return logic().buildSellerGroups(currentListings(), state.cfg.minCount);
+  function groups(inSearchOrder = false) {
+    if (!inSearchOrder) return logic().buildSellerGroups(currentListings(), state.cfg.minCount);
+    const order = new Map([...state.activeIds].map((id, index) => [id, index]));
+    const listings = currentListings().map((listing) => order.has(listing.id)
+      ? { ...listing, order: order.get(listing.id) }
+      : listing);
+    return logic().buildSellerGroups(listings, state.cfg.minCount);
   }
 
   function loadedCount() {
@@ -361,7 +379,7 @@
     if (!row) return null;
     const nodes = row.querySelectorAll("button, a, [role='button']");
     for (const node of nodes) {
-      if (node.disabled) continue;
+      if (node.disabled || node.getAttribute("aria-disabled") === "true") continue;
       const label = [node.textContent, node.getAttribute("aria-label"), node.getAttribute("title")]
         .filter(Boolean)
         .join(" ")
@@ -405,40 +423,34 @@
     });
   }
 
-  function onTravelClick(group) {
-    if (state.travel.account === group.account && state.travel.status === "pending") return;
+  async function onTravelClick(group, preferSiteButton = false) {
+    if (state.travel.status === "pending") return false;
     const item = group.items.find((entry) => entry.hideoutToken);
-    if (item) {
+    const button = group.items.map((entry) => rowTravelButton(entry.id)).find(Boolean);
+    if (button && (preferSiteButton || !item)) {
+      button.click();
+      state.travel = { account: group.account, status: "ok", message: "" };
+    } else if (item) {
       state.travel = { account: group.account, status: "pending", message: "" };
       state.error = "";
       state.listSignature = "";
       renderPanel();
-      requestTravel(item.hideoutToken).then((result) => {
-        if (state.travel.account !== group.account) return;
-        state.travel = {
-          account: group.account,
-          status: result.ok ? "ok" : "error",
-          message: result.message || ""
-        };
-        state.error = result.ok ? "" : result.message || "Не удалось перейти в убежище.";
-        state.listSignature = "";
-        renderPanel();
-      });
-      return;
-    }
-
-    for (const entry of group.items) {
-      const button = rowTravelButton(entry.id);
-      if (!button) continue;
-      button.click();
-      state.travel = { account: group.account, status: "ok", message: "" };
-      state.listSignature = "";
+      const result = await requestTravel(item.hideoutToken);
+      state.travel = {
+        account: group.account,
+        status: result.ok ? "ok" : "error",
+        message: result.message || ""
+      };
+      state.error = result.ok ? "" : result.message || "Не удалось перейти в убежище.";
+    } else {
+      state.error = "У загруженных лотов " + group.account + " нет кнопки Travel to Hideout.";
       renderPanel();
-      return;
+      return false;
     }
-
-    state.error = "У загруженных лотов " + group.account + " нет кнопки Travel to Hideout.";
+    if (state.travel.status === "ok") state.error = "";
+    state.listSignature = "";
     renderPanel();
+    return state.travel.status === "ok";
   }
 
   function sellerReport(sellerGroups) {
@@ -602,6 +614,18 @@
     hideBtn.textContent = state.cfg.hideSingles ? "Показать одиночные" : "Скрыть одиночные";
     loadBtn.textContent = state.loadingMore ? "Остановить загрузку" : "Подгрузить всё";
     copyBtn.disabled = multi.length === 0;
+    purchaseBtn.textContent = purchase ? "Остановить закупку" : "Тотальная закупка";
+    purchaseBtn.disabled = startingPurchase || (!purchase && !logic().parseTradeSearchUrl(location.href));
+    refreshBtn.disabled = !purchase || purchase.refreshing;
+    const connection = {
+      connected: "TwoPlus подключён",
+      "no-token": "Введите токен TwoPlus в меню расширения",
+      "bad-token": "Токен TwoPlus не совпадает",
+      unavailable: "Ожидание плагина TwoPlus"
+    }[purchase?.connection];
+    const status = [purchase?.status, connection].filter(Boolean).join(" · ");
+    if (purchaseInfo.textContent !== status) purchaseInfo.textContent = status;
+    purchaseInfo.hidden = !status;
     panel.classList.toggle("poe-sg-collapsed", state.cfg.collapsed);
     renderList(sellerGroups);
     renderHistory();
@@ -640,35 +664,189 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function loadMore() {
-    if (state.loadingMore) {
-      state.loadingMore = false;
-      renderPanel();
-      return;
-    }
+  function stopLoading() {
+    if (loading) loading.cancelled = true;
+  }
+
+  function loadMore() {
+    if (loading) return loading.promise;
+    const job = { cancelled: false };
+    loading = job;
     state.loadingMore = true;
     renderPanel();
-    let idle = 0;
-    let last = loadedCount();
-    for (let step = 0; step < 30 && state.loadingMore; step += 1) {
-      const rows = resultRows();
-      const lastRow = rows[rows.length - 1];
-      if (lastRow) lastRow.scrollIntoView({ block: "end" });
-      window.scrollTo(0, document.documentElement.scrollHeight);
-      await sleep(700);
-      const count = loadedCount();
-      const cap = state.activeIds.size || state.total;
-      if (cap && count >= cap) break;
-      if (count === last) idle += 1;
-      else {
-        idle = 0;
-        last = count;
+    job.promise = scan().finally(() => {
+      loading = null;
+      state.loadingMore = false;
+      schedule();
+    });
+    return job.promise;
+
+    async function scan() {
+      let idle = 0;
+      let previous = -1;
+      const waitForFirstResultUntil = Date.now() + 15000;
+      while (!job.cancelled) {
+        syncFromDom();
+        const count = loadedCount();
+        const cap = state.activeIds.size;
+        if (cap && count >= cap) return true;
+        idle = count === previous ? idle + 1 : 0;
+        previous = count;
+        if (!count && state.queryId && !cap) return true;
+        if (!count && Date.now() < waitForFirstResultUntil) idle = 0;
+        if (idle >= 4) return !cap && count > 0;
+        const rows = resultRows();
+        const lastRow = [...rows].reverse().find((row) => row.getClientRects().length);
+        lastRow?.scrollIntoView({ block: "end" });
+        const more = document.querySelector(".results .load-more button, .results button.load-more");
+        if (more && !more.disabled && more.getClientRects().length) more.click();
+        else window.scrollTo(0, document.documentElement.scrollHeight);
+        await sleep(700);
       }
-      if (idle >= 3) break;
+      return false;
     }
-    state.loadingMore = false;
-    schedule();
   }
+
+  function purchaseMessage(type, run, extra = {}) {
+    return chrome.runtime.sendMessage({ type, url: run.url, id: run.id, ...extra })
+      .catch(() => ({ connection: "unavailable" }));
+  }
+
+  function currentPurchase(run) {
+    return state.cfg.enabled && purchase === run && run.url === location.href;
+  }
+
+  function stopPurchase(notify = true) {
+    const run = purchase;
+    if (!run) return;
+    purchase = null;
+    clearTimeout(run.timer);
+    stopLoading();
+    if (notify) void purchaseMessage("twoPlusStop", run);
+    renderPanel();
+  }
+
+  async function visitNext(run) {
+    if (!currentPurchase(run) || run.busy || run.refreshing) return;
+    run.busy = true;
+    run.status = "Подгружаю результаты…";
+    renderPanel();
+    try {
+      if (loading?.cancelled) await loading.promise;
+      if (!currentPurchase(run) || run.refreshing) return;
+      const loaded = await loadMore();
+      if (!currentPurchase(run) || run.refreshing) return;
+      if (!loaded) {
+        run.status = "Подгрузка остановилась. Повторите команду перехода.";
+        return;
+      }
+      const seller = logic().choosePurchaseSeller(groups(true).filter(groupCanTravel), run.visited);
+      if (!seller) {
+        run.status = "Подходящие продавцы закончились.";
+        return;
+      }
+      const ownership = await purchaseMessage("twoPlusCheck", run);
+      if (!currentPurchase(run) || run.refreshing) return;
+      if (!ownership?.ok) {
+        if (ownership?.revoked) stopPurchase(false);
+        else run.status = "Связь с расширением потеряна. Повторите команду.";
+        return;
+      }
+      if (await onTravelClick(seller, true)) {
+        run.visited.add(seller.account);
+        run.status = "Переход запрошен: " + seller.account;
+      } else {
+        run.status = "Не удалось перейти к " + seller.account + ".";
+      }
+    } finally {
+      run.busy = false;
+      if (currentPurchase(run)) renderPanel();
+    }
+  }
+
+  async function refreshPurchase(run) {
+    if (!currentPurchase(run) || run.refreshing) return;
+    run.refreshing = true;
+    stopLoading();
+    renderPanel();
+    const result = await purchaseMessage("twoPlusRefresh", run);
+    if (!currentPurchase(run)) return;
+    if (result?.ok) {
+      location.reload();
+    } else {
+      run.refreshing = false;
+      if (result?.revoked) stopPurchase(false);
+      else {
+        run.status = "Не удалось обновить поиск. Повторите команду.";
+        renderPanel();
+      }
+    }
+  }
+
+  async function pollPurchase(run) {
+    if (!currentPurchase(run)) {
+      if (purchase === run) stopPurchase();
+      return;
+    }
+    const reply = await purchaseMessage("twoPlusPoll", run, { position: run.position });
+    if (!currentPurchase(run)) return;
+    if (reply?.revoked) {
+      stopPurchase(false);
+      return;
+    }
+    run.connection = reply?.connection || "unavailable";
+    const payload = reply?.payload;
+    run.position = payload ? { session: payload.session, cursor: payload.cursor } : null;
+    renderPanel();
+    const events = payload?.events || [];
+    if (events.some((event) => event.command === "refreshSearch")) {
+      void refreshPurchase(run);
+    } else if (events.some((event) => event.command === "nextSeller")) {
+      void visitNext(run);
+    }
+    run.timer = setTimeout(() => pollPurchase(run), 650);
+  }
+
+  async function startPurchase(resume = false) {
+    if (startingPurchase || purchase || !logic().parseTradeSearchUrl(location.href)) return;
+    startingPurchase = true;
+    const run = {
+      url: location.href,
+      queryId: state.queryId,
+      visited: new Set(),
+      connection: "unavailable"
+    };
+    renderPanel();
+    try {
+      const reply = await purchaseMessage(resume ? "twoPlusResume" : "twoPlusStart", run);
+      if (!reply?.id) {
+        if (!resume && state.cfg.enabled) state.error = "Не удалось запустить закупку.";
+        return;
+      }
+      run.id = reply.id;
+      if (!state.cfg.enabled || run.url !== location.href) {
+        void purchaseMessage("twoPlusStop", run);
+        return;
+      }
+      purchase = run;
+      void pollPurchase(run);
+      if (resume) {
+        run.status = "Поиск обновлён. Можно перейти к следующему продавцу.";
+        void loadMore();
+      } else {
+        void visitNext(run);
+      }
+    } finally {
+      startingPurchase = false;
+      renderPanel();
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === "twoPlusRevoked" && purchase && purchase.id === message.id) {
+      stopPurchase(false);
+    }
+  });
 
   function bindDragging(handle, onTap) {
     let drag = null;
@@ -915,13 +1093,9 @@
     if (panel) return;
     panel = el("aside");
     panel.id = "poe-sg-panel";
-    const fab = el("button", "poe-sg-fab");
+    const fab = el("button", "poe-sg-fab", "2+");
     fab.type = "button";
     fab.title = "Открыть панель";
-    const fabImg = document.createElement("img");
-    fabImg.src = chrome.runtime.getURL("icons/48.png");
-    fabImg.alt = "";
-    fab.appendChild(fabImg);
     bindDragging(fab, () => {
       saveCfg({ collapsed: false });
       panel.classList.remove("poe-sg-collapsed");
@@ -1002,16 +1176,31 @@
     loadBtn = el("button", "poe-sg-btn", "Подгрузить всё");
     loadBtn.type = "button";
     loadBtn.addEventListener("click", () => {
-      loadMore();
+      if (loading) stopLoading();
+      else void loadMore();
     });
     copyBtn = el("button", "poe-sg-btn", "Копировать список");
     copyBtn.type = "button";
     copyBtn.addEventListener("click", () => copyText(sellerReport(groups())));
-    tools.append(minLabel, filterInput, sortBtn, hideBtn, loadBtn, copyBtn);
+    purchaseBtn = el("button", "poe-sg-btn travel", "Тотальная закупка");
+    purchaseBtn.type = "button";
+    purchaseBtn.addEventListener("click", () => {
+      if (purchase) stopPurchase();
+      else void startPurchase();
+    });
+    refreshBtn = el("button", "poe-sg-btn", "Обновить поиск");
+    refreshBtn.type = "button";
+    refreshBtn.addEventListener("click", () => {
+      if (purchase) void refreshPurchase(purchase);
+    });
+    purchaseInfo = el("p", "poe-sg-hint");
+    purchaseInfo.setAttribute("role", "status");
+    purchaseInfo.hidden = true;
+    tools.append(minLabel, filterInput, sortBtn, hideBtn, loadBtn, copyBtn, purchaseBtn, refreshBtn);
     listEl = el("div", "poe-sg-list");
     emptyEl = el("p", "poe-sg-empty");
     footEl = el("div", "poe-sg-foot");
-    resultsPane.append(statsEl, hintEl, errorEl, tools, emptyEl, listEl, footEl);
+    resultsPane.append(statsEl, hintEl, errorEl, tools, purchaseInfo, emptyEl, listEl, footEl);
     body.append(tabs, resultsPane, historyPane);
     panel.append(fab, header, body);
     document.documentElement.appendChild(panel);
@@ -1025,7 +1214,8 @@
   }
 
   function removeUi() {
-    state.loadingMore = false;
+    stopPurchase();
+    stopLoading();
     resultRows().forEach(clearRowMarks);
     if (panel) {
       panel.remove();
@@ -1094,6 +1284,7 @@
       watch();
       ensurePanel();
       rememberSearch(location.href);
+      void startPurchase(true);
       if (!state.urlWatch) {
         state.urlWatch = setInterval(() => {
           if (state.cfg.enabled) rememberSearch(location.href);

@@ -1,34 +1,16 @@
 {
   "manifest_version": 3,
   "name": "PoE Trade: продавцы с несколькими предметами",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "На pathofexile.com/trade группирует результаты поиска по продавцам и показывает, у кого 2 и больше подходящих предметов.",
   "minimum_chrome_version": "111",
-  "permissions": ["storage"],
-  "icons": {
-    "16": "icons/16.png",
-    "48": "icons/48.png",
-    "128": "icons/128.png"
-  },
+  "permissions": [
+    "storage"
+  ],
   "action": {
     "default_title": "PoE Trade: продавцы с несколькими предметами",
-    "default_popup": "popup.html",
-    "default_icon": {
-      "16": "icons/16.png",
-      "48": "icons/48.png",
-      "128": "icons/128.png"
-    }
+    "default_popup": "popup.html"
   },
-  "web_accessible_resources": [
-    {
-      "resources": ["icons/48.png"],
-      "matches": [
-        "https://www.pathofexile.com/*",
-        "https://pathofexile.com/*",
-        "https://ru.pathofexile.com/*"
-      ]
-    }
-  ],
   "content_scripts": [
     {
       "matches": [
@@ -36,7 +18,9 @@
         "https://pathofexile.com/trade*",
         "https://ru.pathofexile.com/trade*"
       ],
-      "js": ["inject.js"],
+      "js": [
+        "inject.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
@@ -46,9 +30,21 @@
         "https://pathofexile.com/trade*",
         "https://ru.pathofexile.com/trade*"
       ],
-      "js": ["logic.js", "content.js"],
-      "css": ["content.css"],
+      "js": [
+        "logic.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_start"
     }
-  ]
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
 }

@@ -28,13 +28,25 @@
         gap: 8px;
         margin: 8px 0;
       }
-      input[type="number"] {
+      input[type="number"], input[type="password"] {
         width: 64px;
         background: #100d0b;
         color: #f3e6c8;
         border: 1px solid #8a7040;
         border-radius: 6px;
         padding: 4px 6px;
+      }
+      input[type="password"] {
+        flex: 1;
+        min-width: 0;
+      }
+      .trade-link {
+        display: inline-block;
+        padding: 6px 10px;
+        border: 1px solid #8a7040;
+        border-radius: 6px;
+        color: #f3e6c8;
+        text-decoration: none;
       }
       .note {
         font-size: 12px;
@@ -56,6 +68,11 @@
       <p class="note">
         Сайт показывает результаты частями, примерно по 10. Прокрутите список или нажмите «Подгрузить всё» на панели, чтобы увидеть всех продавцов с несколькими подходящими предметами.
       </p>
+      <p><a class="trade-link" href="https://www.pathofexile.com/trade" target="_blank" rel="noopener">На сайт трейда</a></p>
+      <label for="twoPlusToken">
+        Токен TwoPlus
+        <input id="twoPlusToken" type="password" autocomplete="off" spellcheck="false" />
+      </label>
     </main>
     <script src="popup.js"></script>
   </body>
